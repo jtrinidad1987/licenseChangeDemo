@@ -29,6 +29,13 @@
             <artifactId>mongodb-driver-sync</artifactId>
             <version>4.0.4</version>
         </dependency>
+
+        <!-- Elasticsearch 7.10.2 — last Apache 2.0 licensed version -->
+        <dependency>
+            <groupId>org.elasticsearch.client</groupId>
+            <artifactId>elasticsearch-rest-high-level-client</artifactId>
+            <version>7.10.2</version>
+        </dependency>
     </dependencies>
 
     <build>
