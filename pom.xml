@@ -23,11 +23,11 @@
     </properties>
 
     <dependencies>
-        <!-- MongoDB Java Driver 4.0.3 — last Apache 2.0 licensed version -->
+        <!-- MongoDB Java Driver 4.0.4 — first version under SSPL license -->
         <dependency>
             <groupId>org.mongodb</groupId>
             <artifactId>mongodb-driver-sync</artifactId>
-            <version>4.0.3</version>
+            <version>4.0.4</version>
         </dependency>
     </dependencies>
 
