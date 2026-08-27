@@ -1,0 +1,171 @@
+name: FOSSA scan + PR decoration
+
+# Runs FOSSA on every PR, then uses the GitHub REST API (via actions/github-script)
+# to post/update a single comment on the PR listing FOSSA issue details.
+#
+# IMPORTANT PREREQUISITES -- read before using this:
+#
+# 1. FOSSA_API_KEY must be a FULL-access API key, not a push-only token.
+#    fossa-cli's own source is explicit about this: if `fossa test` is run with a
+#    push-only key and issues are found, it prints "A push-only API key was used,
+#    so issue details cannot be displayed" instead of the actual issue list --
+#    which would silently break this workflow's PR comment. Push-only keys are
+#    upload-only by design (that's the point of them), so they can't be swapped in
+#    here even though they're the safer choice for exposing to CI.
+#
+# 2. If this repo accepts PRs from forks, `secrets.FOSSA_API_KEY` will NOT be
+#    available to `pull_request` (non "_target") workflow runs triggered by a fork
+#    PR -- GitHub withholds repo secrets from fork PR runs for security. This is a
+#    known real limitation (a FOSSA customer hit this exact issue), not something
+#    this workflow can route around. If you need this to work for external
+#    contributors, look at `pull_request_target` with careful checkout of the PR
+#    head, understanding the security tradeoffs of that trigger.
+#
+# 3. This uses `fossa test`, NOT a hand-rolled call to FOSSA's issues API. That's
+#    deliberate: `fossa test` polls FOSSA's backend and waits for the issue scan
+#    tied to this exact revision to finish before returning. A raw API call made
+#    immediately after `fossa analyze` returns can race the backend -- the analyze
+#    upload completing does not mean the issue scan has finished, and hitting the
+#    issues endpoint too early returns stale/empty results. This has caused real
+#    customer-facing pain before (repeatedly polling the issues API before a scan
+#    had completed), so don't skip `fossa test` in favor of a direct API call
+#    unless you're prepared to implement the same wait/poll logic yourself.
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write   # required for actions/github-script to create/update PR comments
+
+jobs:
+  fossa-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install fossa-cli
+        run: curl -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/fossas/fossa-cli/master/install-latest.sh | bash
+
+      - name: fossa analyze
+        env:
+          FOSSA_API_KEY: ${{ secrets.FOSSA_API_KEY }}
+        run: |
+          # --branch matters here: PR checkouts land in detached HEAD, so fossa-cli
+          # can't reliably infer the branch name from .git the way it would on a
+          # normal branch checkout.
+          fossa analyze --branch "${{ github.head_ref }}"
+
+      - name: fossa test
+        id: fossa_test
+        env:
+          FOSSA_API_KEY: ${{ secrets.FOSSA_API_KEY }}
+        run: |
+          set +e
+          # Optional enhancement once main/master is already being scanned by FOSSA:
+          # add `--diff "${{ github.event.pull_request.base.ref }}"` here so this only
+          # reports issues newly introduced by the PR, not the project's whole existing
+          # issue backlog. Left out by default so this works even before that's set up.
+          fossa test --branch "${{ github.head_ref }}" --format json > fossa-issues.json
+          echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          set -e
+          cat fossa-issues.json
+
+      - name: Build PR comment body
+        id: build_comment
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          with open("fossa-issues.json") as f:
+              data = json.load(f)
+
+          issues = data.get("issues", [])
+          count = data.get("count", 0)
+
+          # Field names below match fossa-cli's `fossa test --format json` schema
+          # (src/Fossa/API/Types.hs `Issue`/`ToJSON Issue` in fossa-cli), not a
+          # hand-guessed shape:
+          #   id, priorityString, resolved, revisionId, type, rule, license,
+          #   issueDashURL, cve, fixedIn
+          # `revisionId` here is actually the DEPENDENCY locator (e.g.
+          # "npm+lodash$4.17.15"), not the project's own revision.
+
+          type_labels = {
+              "vulnerability": "Vulnerability",
+              "policy_conflict": "Denied by Policy",
+              "policy_flag": "Flagged by Policy",
+              "unlicensed_dependency": "Unlicensed Dependency",
+              "unlicensed_and_public": "Unlicensed & Public Dependency",
+              "outdated_dependency": "Outdated Dependency",
+              "risk_empty_package": "Empty Package",
+              "risk_native_code": "Native Code Dependency",
+              "blacklisted_dependency": "Denylisted Dependency",
+              "risk_abandonware": "Abandoned Dependency",
+          }
+
+          if count == 0:
+              body = "### :white_check_mark: FOSSA scan passed\nNo license or vulnerability issues found."
+          else:
+              lines = [
+                  f"### :warning: FOSSA found {count} issue(s)",
+                  "",
+                  "| Type | Dependency | CVE | Severity | Fixed In |",
+                  "|---|---|---|---|---|",
+              ]
+              for issue in issues:
+                  revision_id = issue.get("revisionId", "unknown")
+                  dep = revision_id
+                  if "+" in revision_id and "$" in revision_id:
+                      pkg_part = revision_id.split("+", 1)[1]
+                      dep = pkg_part.replace("$", " @ ")
+                  itype = type_labels.get(issue.get("type"), issue.get("type", "unknown"))
+                  cve = issue.get("cve") or "-"
+                  severity = issue.get("priorityString") or "-"
+                  fixed_in = issue.get("fixedIn") or "-"
+                  dash_url = issue.get("issueDashURL")
+                  dep_cell = f"[{dep}]({dash_url})" if dash_url else dep
+                  lines.append(f"| {itype} | {dep_cell} | {cve} | {severity} | {fixed_in} |")
+              body = "\n".join(lines)
+
+          delimiter = "FOSSA_EOF"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as gh_out:
+              gh_out.write(f"body<<{delimiter}\n{body}\n{delimiter}\n")
+          PY
+
+      - name: Post or update PR comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const marker = "<!-- fossa-scan-comment -->";
+            const fullBody = `${marker}\n${{ steps.build_comment.outputs.body }}`;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+            });
+
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body: fullBody,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: fullBody,
+              });
+            }
+
+      - name: Fail job if FOSSA found issues
+        if: steps.fossa_test.outputs.exit_code != '0'
+        run: exit 1
