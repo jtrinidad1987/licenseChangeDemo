@@ -47,7 +47,8 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install fossa-cli
-        run: curl -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/fossas/fossa-cli/master/install-latest.sh | bash
+        run: |
+          curl -H 'Cache-Control: no-cache' https://raw.githubusercontent.com/fossas/fossa-cli/master/install-latest.sh | bash
 
       - name: fossa analyze
         env:
