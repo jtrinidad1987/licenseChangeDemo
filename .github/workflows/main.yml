@@ -11,7 +11,7 @@ name: FOSSA scan + PR decoration
 #    so issue details cannot be displayed" instead of the actual issue list --
 #    which would silently break this workflow's PR comment. Push-only keys are
 #    upload-only by design (that's the point of them), so they can't be swapped in
-#    here even though they're the safer choice for exposing to CI. Test
+#    here even though they're the safer choice for exposing to CI.
 #
 # 2. If this repo accepts PRs from forks, `secrets.FOSSA_API_KEY` will NOT be
 #    available to `pull_request` (non "_target") workflow runs triggered by a fork
@@ -65,11 +65,20 @@ jobs:
           FOSSA_API_KEY: ${{ secrets.FOSSA_API_KEY }}
         run: |
           set +e
+          # NOTE: `fossa test` has no --branch/-b flag -- unlike `analyze`, it doesn't
+          # take a "Specifying FOSSA project details" branch option at all (see
+          # App/Fossa/Config/Test.hs: TestCliOpts only carries project name + revision
+          # overrides, no branch). That's not a problem here: `fossa test` locates the
+          # scan to wait on by project name + revision (commit SHA), both of which are
+          # inferred from git the same way whether or not HEAD is detached, so they
+          # still match what the `fossa analyze --branch ...` step above uploaded.
+          # Passing --branch here just errors with "invalid option --branch".
+          #
           # Optional enhancement once main/master is already being scanned by FOSSA:
           # add `--diff "${{ github.event.pull_request.base.ref }}"` here so this only
           # reports issues newly introduced by the PR, not the project's whole existing
           # issue backlog. Left out by default so this works even before that's set up.
-          fossa test --branch "${{ github.head_ref }}" --format json > fossa-issues.json
+          fossa test --format json > fossa-issues.json
           echo "exit_code=$?" >> "$GITHUB_OUTPUT"
           set -e
           cat fossa-issues.json
