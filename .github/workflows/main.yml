@@ -11,7 +11,7 @@ name: FOSSA scan + PR decoration
 #    so issue details cannot be displayed" instead of the actual issue list --
 #    which would silently break this workflow's PR comment. Push-only keys are
 #    upload-only by design (that's the point of them), so they can't be swapped in
-#    here even though they're the safer choice for exposing to CI.
+#    here even though they're the safer choice for exposing to CI. Test
 #
 # 2. If this repo accepts PRs from forks, `secrets.FOSSA_API_KEY` will NOT be
 #    available to `pull_request` (non "_target") workflow runs triggered by a fork
